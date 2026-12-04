@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.1] - 2026-12-04
+
+### 🐛 Bug Fixes
+
+- Show actionable, colorful kiwi doctor diagnostics
 ## [0.6.0] - 2026-12-04
 
 ### 🚀 Features
