@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.0] - 2026-12-04
+
+### 🚀 Features
+
+- Switch macOS desktops with the space action ([#20](https://github.com/cesarferreira/kiwi/issues/20))
 ## [0.5.0] - 2026-10-29
 
 ### 🚀 Features
