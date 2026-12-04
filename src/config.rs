@@ -30,6 +30,7 @@ pub enum Action {
     RunCommand(String),
     SendKeys(Chord),
     Sequence(Vec<Action>),
+    Space(SpaceTarget),
     Wait(Duration),
     Window(WindowDirection),
 }
@@ -47,6 +48,64 @@ impl FromStr for WindowDirection {
             "next" => Ok(Self::Next),
             "previous" => Ok(Self::Previous),
             other => bail!("unknown window action `{other}`; expected `next` or `previous`"),
+        }
+    }
+}
+
+/// A macOS desktop (Space) to switch to through Mission Control's own
+/// keyboard shortcuts, which must be enabled in System Settings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpaceTarget {
+    Desktop(u8),
+    Next,
+    Previous,
+}
+
+impl SpaceTarget {
+    pub const MAX_DESKTOP: u8 = 9;
+
+    /// The Mission Control shortcut that performs this switch. Arrow keys carry
+    /// `fn`, matching what a physical arrow key reports.
+    pub fn chord(self) -> Chord {
+        let chord = match self {
+            Self::Desktop(index) => format!("control+{index}"),
+            Self::Next => "control+fn+right".into(),
+            Self::Previous => "control+fn+left".into(),
+        };
+        chord.parse().expect("space shortcuts are valid chords")
+    }
+
+    fn display_value(self) -> String {
+        match self {
+            Self::Desktop(index) => index.to_string(),
+            Self::Next => "next".into(),
+            Self::Previous => "previous".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum SpaceSpec {
+    Desktop(i64),
+    Named(String),
+}
+
+impl SpaceSpec {
+    fn compile(self) -> Result<SpaceTarget> {
+        let max = SpaceTarget::MAX_DESKTOP;
+        match self {
+            Self::Desktop(index) if (1..=i64::from(max)).contains(&index) => {
+                Ok(SpaceTarget::Desktop(index as u8))
+            }
+            Self::Desktop(index) => bail!("`space` desktop {index} must be in 1..={max}"),
+            Self::Named(name) => match name.as_str() {
+                "next" => Ok(SpaceTarget::Next),
+                "previous" => Ok(SpaceTarget::Previous),
+                other => bail!(
+                    "unknown space `{other}`; expected a desktop number 1..={max}, `next`, or `previous`"
+                ),
+            },
         }
     }
 }
@@ -135,6 +194,7 @@ impl Action {
             Self::OpenUrl(value) => ("url", value.clone()),
             Self::RunCommand(value) => ("command", value.clone()),
             Self::SendKeys(value) => ("keys", value.to_string()),
+            Self::Space(target) => ("space", target.display_value()),
             Self::Sequence(steps) => (
                 "sequence",
                 steps
@@ -372,6 +432,7 @@ pub struct BindingSpec {
     pub url: Option<String>,
     pub command: Option<String>,
     pub keys: Option<String>,
+    pub space: Option<SpaceSpec>,
     pub sequence: Option<Vec<SequenceStepSpec>>,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
@@ -386,6 +447,7 @@ pub struct SequenceStepSpec {
     pub url: Option<String>,
     pub command: Option<String>,
     pub keys: Option<String>,
+    pub space: Option<SpaceSpec>,
     pub wait_ms: Option<u64>,
 }
 
@@ -397,6 +459,7 @@ impl BindingSpec {
             self.url.is_some(),
             self.command.is_some(),
             self.keys.is_some(),
+            self.space.is_some(),
             self.sequence.is_some(),
         ]
         .into_iter()
@@ -404,7 +467,7 @@ impl BindingSpec {
         .count();
         if count != 1 {
             bail!(
-                "a binding must define exactly one of `app`, `url`, `command`, `keys`, `window`, or `sequence`"
+                "a binding must define exactly one of `app`, `url`, `command`, `keys`, `space`, `window`, or `sequence`"
             );
         }
 
@@ -429,6 +492,7 @@ impl BindingSpec {
             self.url,
             self.command,
             self.keys,
+            self.space,
             self.window,
         )
     }
@@ -442,6 +506,7 @@ impl SequenceStepSpec {
             self.url.is_some(),
             self.command.is_some(),
             self.keys.is_some(),
+            self.space.is_some(),
             self.wait_ms.is_some(),
         ]
         .into_iter()
@@ -449,7 +514,7 @@ impl SequenceStepSpec {
         .count();
         if count != 1 {
             bail!(
-                "a sequence step must define exactly one of `app`, `url`, `command`, `keys`, `window`, or `wait_ms`"
+                "a sequence step must define exactly one of `app`, `url`, `command`, `keys`, `space`, `window`, or `wait_ms`"
             );
         }
         if let Some(wait_ms) = self.wait_ms {
@@ -467,6 +532,7 @@ impl SequenceStepSpec {
             self.url,
             self.command,
             self.keys,
+            self.space,
             self.window,
         )
     }
@@ -478,10 +544,14 @@ fn compile_atomic_action(
     url: Option<String>,
     command: Option<String>,
     keys: Option<String>,
+    space: Option<SpaceSpec>,
     window: Option<String>,
 ) -> Result<Action> {
     if behavior.is_some() && app.is_none() {
         bail!("`behavior` is only valid with `app`");
+    }
+    if let Some(space) = space {
+        return Ok(Action::Space(space.compile()?));
     }
     if let Some(window) = window {
         return Ok(Action::Window(window.parse()?));

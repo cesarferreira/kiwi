@@ -36,7 +36,7 @@ keyboard shortcuts.
 - One declarative TOML configuration
 - Global shortcuts available in every application
 - Caps Lock → Hyper/Escape dual-role key
-- App, URL, command, key-sequence, and window-cycling actions
+- App, URL, command, key-sequence, window-cycling, and desktop-switching actions
 - Optional Hyper + two-finger trackpad swipe bindings
 - Double-tap a modifier, such as right Command, to trigger an action
 - Hyper + `?` shows every Hyper binding in an on-screen cheatsheet
@@ -146,6 +146,9 @@ cheatsheet = true
 # Emit another keyboard shortcut.
 "hyper+a" = { keys = "control+a" }
 
+# Jump to desktop 2 (needs Mission Control shortcuts enabled).
+"hyper+2" = { space = 2 }
+
 # Run actions in order. This opens YouTube and focuses its search field.
 "hyper+y" = { sequence = [
   { url = "https://www.youtube.com" },
@@ -231,7 +234,7 @@ only on demand. In that case it shows at most the first 64 Hyper bindings.
 ### `[bindings]`
 
 Each entry maps a chord to an inline table with exactly one of `app`, `url`,
-`command`, `keys`, `window`, or `sequence`. `enabled` is optional and defaults to `true`.
+`command`, `keys`, `space`, `window`, or `sequence`. `enabled` is optional and defaults to `true`.
 
 #### Trackpad gestures and `window`
 
@@ -387,6 +390,34 @@ the virtual `hyper` modifier.
 "hyper+a" = { keys = "control+a" }
 "left_option+h" = { keys = "left" }
 ```
+
+#### `space`
+
+Switches macOS desktops (Spaces). `space = 1` … `space = 9` jumps to that
+desktop; `"next"` and `"previous"` move one desktop right or left.
+
+```toml
+[bindings]
+"hyper+1" = { space = 1 }
+"hyper+2" = { space = 2 }
+"hyper+right" = { space = "next" }
+"hyper+left" = { space = "previous" }
+```
+
+macOS has no public API for changing Spaces, so kiwi presses Mission Control's
+own shortcuts: `control+1`…`control+9` and `control+left`/`control+right`.
+Before using it:
+
+1. Create the desktops in Mission Control. Numbered shortcuts only exist for
+   desktops that exist.
+2. In System Settings → Keyboard → Keyboard Shortcuts → Mission Control, enable
+   **Switch to Desktop N** (and **Move left/right a space**) and keep their
+   default `control` shortcuts.
+3. In System Settings → Desktop & Dock, turn off **Automatically rearrange
+   Spaces based on most recent use** so desktop numbers stay stable.
+
+If nothing happens, check that the shortcut works when you press it by hand.
+Moving a window to another desktop is not supported.
 
 ## Chord syntax
 

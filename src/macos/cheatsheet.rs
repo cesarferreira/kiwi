@@ -206,7 +206,7 @@ impl Tint {
             "url" => Self::Url,
             "command" => Self::Command,
             "keys" => Self::Keys,
-            "window" => Self::Window,
+            "window" | "space" => Self::Window,
             "sequence" => Self::Sequence,
             _ => Self::Muted,
         }
