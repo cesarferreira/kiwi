@@ -38,6 +38,12 @@ cheatsheet_delay_ms = 1000
 # "hyper+swipe_up" = { command = "snap full" }
 # "hyper+swipe_down" = { command = "snap almost" }
 
+# Optional desktop (Space) switching. Enable "Switch to Desktop N" in
+# System Settings > Keyboard > Keyboard Shortcuts > Mission Control first.
+# "hyper+1" = { space = 1 }
+# "hyper+right" = { space = "next" }
+# "hyper+left" = { space = "previous" }
+
 # Optional double-tap of a single modifier key.
 # "double+right_command" = { app = "Raycast" }
 

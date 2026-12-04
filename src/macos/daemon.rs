@@ -407,6 +407,7 @@ fn execute_action(
         Action::OpenUrl(url) => run_process(Command::new("/usr/bin/open").arg(url)),
         Action::RunCommand(command) => run_process(Command::new("/bin/zsh").args(["-lc", command])),
         Action::SendKeys(chord) => post_chord(chord),
+        Action::Space(target) => post_chord(&target.chord()),
         Action::Sequence(steps) => {
             for step in steps {
                 execute_action(step, app_controller, windows)?;

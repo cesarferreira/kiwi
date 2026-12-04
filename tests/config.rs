@@ -1,5 +1,5 @@
 use kiwi_keymapper::config::{
-    Action, AppAction, AppBehavior, Config, FeedbackPolicy, FeedbackStyle,
+    Action, AppAction, AppBehavior, Config, FeedbackPolicy, FeedbackStyle, SpaceTarget,
 };
 
 const EXAMPLE: &str = r#"
@@ -408,4 +408,69 @@ fn rejects_virtual_hyper_in_a_synthetic_keystroke() {
 
     assert!(error.contains("hyper+x"));
     assert!(error.contains("virtual `hyper`"));
+}
+
+#[test]
+fn compiles_space_actions_to_mission_control_shortcuts() {
+    let compiled = Config::from_toml(
+        r#"
+        [bindings]
+        "hyper+1" = { space = 1 }
+        "hyper+9" = { space = 9 }
+        "hyper+right" = { space = "next" }
+        "hyper+left" = { space = "previous" }
+        "hyper+s" = { sequence = [{ space = 2 }, { app = "Slack" }] }
+        "#,
+    )
+    .unwrap()
+    .compile()
+    .unwrap();
+
+    for (shortcut, target, chord, value) in [
+        ("hyper+1", SpaceTarget::Desktop(1), "control+1", "1"),
+        ("hyper+9", SpaceTarget::Desktop(9), "control+9", "9"),
+        ("hyper+right", SpaceTarget::Next, "control+fn+right", "next"),
+        (
+            "hyper+left",
+            SpaceTarget::Previous,
+            "control+fn+left",
+            "previous",
+        ),
+    ] {
+        assert_eq!(compiled.bindings[shortcut], Action::Space(target));
+        assert_eq!(target.chord(), chord.parse().unwrap());
+        assert_eq!(
+            compiled.bindings[shortcut].type_and_value(),
+            ("space", value.to_string())
+        );
+    }
+    assert_eq!(
+        compiled.bindings["hyper+s"].type_and_value().1,
+        "space 2 → app Slack"
+    );
+}
+
+#[test]
+fn rejects_invalid_space_actions() {
+    for (value, expected) in [
+        ("0", "must be in 1..=9"),
+        ("10", "must be in 1..=9"),
+        ("-1", "must be in 1..=9"),
+        (r#""up""#, "unknown space `up`"),
+        (r#""next", keys = "a""#, "exactly one"),
+        (
+            r#""next", behavior = "hide""#,
+            "`behavior` is only valid with `app`",
+        ),
+    ] {
+        let config = Config::from_toml(&format!(
+            "[bindings]\n\"hyper+x\" = {{ space = {value} }}\n"
+        ))
+        .unwrap();
+        let error = config.compile().unwrap_err().to_string();
+        assert!(
+            error.contains(expected),
+            "expected `{expected}` in `{error}` for {value}"
+        );
+    }
 }
