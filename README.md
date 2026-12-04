@@ -488,7 +488,7 @@ physical key when a different macOS input layout is active.
 | `kiwi start` / `stop` / `restart` | Control the installed LaunchAgent |
 | `kiwi uninstall` | Remove the LaunchAgent and owned HID mapping |
 | `kiwi status` | Print a LaunchAgent status summary |
-| `kiwi doctor` | Check config, signing, Accessibility, and LaunchAgent health |
+| `kiwi doctor` | Check config, signing, Accessibility, and LaunchAgent health and show repair steps |
 | `kiwi permissions` | Open macOS Accessibility settings |
 | `kiwi config-path` | Print the active config path |
 
@@ -536,6 +536,12 @@ binary again, enable it, and restart.
 **`doctor` warns that the binary is ad-hoc signed.** Kiwi can run this way, but
 macOS may lose the Accessibility grant after reinstalling. Add an Apple
 Development or Developer ID certificate if you want a stable signing identity.
+
+**`doctor` reports a stopped LaunchAgent.** If the latest agent log entry
+shows an Accessibility denial, `doctor` prints the executable path and the
+steps to re-add it in System Settings. For other failures, follow the log
+path it prints. The status labels are colored in interactive terminals.
+Set `NO_COLOR=1` to disable the colors.
 
 **A command works in Terminal but not from a binding.** The LaunchAgent has a
 minimal `PATH`. Use an absolute path, or set `PATH` inside the command.

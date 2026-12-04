@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
-    fs::{self, OpenOptions},
-    io::{self, IsTerminal, Write},
+    fs::{self, File, OpenOptions},
+    io::{self, IsTerminal, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command as ProcessCommand, ExitCode},
 };
@@ -13,8 +13,8 @@ use kiwi_keymapper::{
     config::{Action, Config},
     conflicts::{Conflict, find_conflicts},
     macos::{
-        LABEL, accessibility_is_trusted, launch_agent_plist, listen_event_tap, remove_caps_remap,
-        run_event_tap, run_overlay_helper,
+        ACCESSIBILITY_REQUIRED, LABEL, accessibility_is_trusted, launch_agent_plist,
+        listen_event_tap, remove_caps_remap, run_event_tap, run_overlay_helper,
     },
 };
 use serde::Serialize;
@@ -73,7 +73,7 @@ enum Command {
     Restart,
     /// Print the installed LaunchAgent status
     Status,
-    /// Check config, permission, and installation state
+    /// Check config, signing, and LaunchAgent health and show repair steps
     Doctor,
     /// Open macOS Accessibility privacy settings
     Permissions,
@@ -442,42 +442,54 @@ fn uninstall() -> Result<()> {
 }
 
 fn doctor(config_path: &Path) -> Result<()> {
+    let color = io::stdout().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+        && std::env::var_os("TERM").as_deref() != Some(std::ffi::OsStr::new("dumb"));
+    let ok = doctor_label("[ok]", 32, color);
+    let warn = doctor_label("[warn]", 33, color);
+    let fail = doctor_label("[fail]", 31, color);
+    let info = doctor_label("[info]", 36, color);
+    let next = doctor_label("[next]", 36, color);
     let mut healthy = true;
     match load_config(config_path) {
         Ok(config) => println!(
-            "[ok] config: {} ({} enabled bindings)",
+            "{ok} config: {} ({} enabled bindings)",
             config_path.display(),
             config.bindings.len()
         ),
         Err(error) => {
             healthy = false;
-            println!("[fail] config: {error:#}");
+            println!("{fail} config: {error:#}");
         }
     }
     let binary = std::env::current_exe().context("could not locate the kiwi binary")?;
     match signature_state(&binary)? {
-        SignatureState::Stable { changed: _ } => println!("[ok] stable code-signing identity"),
+        SignatureState::Stable { changed: _ } => println!("{ok} stable code-signing identity"),
         SignatureState::AdHoc { changed: _ } => {
             println!(
-                "[warn] binary is ad-hoc signed; Accessibility permission may need to be re-added after reinstall"
+                "{warn} binary is ad-hoc signed. macOS may drop its Accessibility grant after an upgrade."
             );
         }
     }
     match query_launch_agent_state()? {
-        LaunchAgentState::Running { .. } => println!("[ok] LaunchAgent is running"),
-        LaunchAgentState::NotRunning => {
+        LaunchAgentState::Running { .. } => println!("{ok} LaunchAgent is running"),
+        LaunchAgentState::NotRunning { program } => {
             healthy = false;
+            let log = log_path()?;
+            println!("{fail} LaunchAgent is installed but stopped");
             println!(
-                "[fail] LaunchAgent is installed but not running; check ~/Library/Logs/kiwi.log"
+                "{}",
+                stopped_agent_guidance(program.as_deref(), &log, &next)
             );
         }
         LaunchAgentState::Missing => {
-            println!("[info] LaunchAgent is not installed (foreground mode is available)");
+            println!("{info} LaunchAgent is not installed (foreground mode is available)");
             if accessibility_is_trusted() {
-                println!("[ok] foreground Accessibility context");
+                println!("{ok} foreground Accessibility context");
             } else {
                 healthy = false;
-                println!("[fail] foreground Accessibility permission is not granted");
+                println!("{fail} foreground Accessibility permission is not granted");
+                println!("{next} {}", accessibility_repair_steps(&binary, "kiwi run"));
             }
         }
     }
@@ -488,11 +500,59 @@ fn doctor(config_path: &Path) -> Result<()> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+fn doctor_label(label: &str, ansi: u8, color: bool) -> String {
+    if color {
+        format!("\u{1b}[1;{ansi}m{label}\u{1b}[0m")
+    } else {
+        label.into()
+    }
+}
+
+fn stopped_agent_guidance(program: Option<&Path>, log: &Path, next: &str) -> String {
+    if let Some(program) =
+        program.filter(|_| last_log_line_denies_accessibility(log).unwrap_or(false))
+    {
+        format!(
+            "       Latest log entry: macOS denied Accessibility access to Kiwi.\n{next} {}\n       Run `kiwi doctor` again to verify.",
+            accessibility_repair_steps(program, "kiwi restart")
+        )
+    } else {
+        format!(
+            "{next} Run `kiwi start` if you stopped it intentionally. If it keeps stopping, check {}.",
+            log.display()
+        )
+    }
+}
+
+fn accessibility_repair_steps(binary: &Path, command: &str) -> String {
+    format!(
+        "Run `kiwi permissions` to open Accessibility settings.\n       Remove any existing Kiwi entry, then press + and ⌘⇧G to add and enable\n       {}\n       Run `{command}`.",
+        binary.display()
+    )
+}
+
+fn last_log_line_denies_accessibility(log: &Path) -> io::Result<bool> {
+    const MAX_LOG_BYTES: u64 = 8192;
+    let mut file = File::open(log)?;
+    let len = file.metadata()?.len();
+    let offset = len.saturating_sub(MAX_LOG_BYTES);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut tail = Vec::new();
+    file.take(len - offset).read_to_end(&mut tail)?;
+    let tail = String::from_utf8_lossy(&tail);
+    let last_line = tail
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty());
+    Ok(last_line.and_then(|line| line.strip_prefix("Error: ")) == Some(ACCESSIBILITY_REQUIRED))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum LaunchAgentState {
     Missing,
     Running { pid: Option<u32> },
-    NotRunning,
+    NotRunning { program: Option<PathBuf> },
 }
 
 fn status(format: Format) -> Result<()> {
@@ -505,7 +565,7 @@ fn status(format: Format) -> Result<()> {
         Format::Text => println!(
             "{}",
             status_line(
-                state,
+                &state,
                 elapsed_raw
                     .as_deref()
                     .and_then(format_elapsed_time)
@@ -548,13 +608,17 @@ fn launch_agent_state(output: &str) -> LaunchAgentState {
             .find_map(|line| line.trim().strip_prefix("pid = ")?.parse::<u32>().ok());
         LaunchAgentState::Running { pid }
     } else {
-        LaunchAgentState::NotRunning
+        let program = output.lines().find_map(|line| {
+            let path = PathBuf::from(line.trim_start().strip_prefix("program = ")?);
+            path.is_absolute().then_some(path)
+        });
+        LaunchAgentState::NotRunning { program }
     }
 }
 
 fn unloaded_launch_agent_state(plist_exists: bool) -> LaunchAgentState {
     if plist_exists {
-        LaunchAgentState::NotRunning
+        LaunchAgentState::NotRunning { program: None }
     } else {
         LaunchAgentState::Missing
     }
@@ -626,7 +690,7 @@ struct StatusOutput {
 fn status_json(state: LaunchAgentState, uptime_seconds: Option<u64>) -> Result<String> {
     let (state_name, pid, uptime_seconds) = match state {
         LaunchAgentState::Running { pid } => ("running", pid, uptime_seconds),
-        LaunchAgentState::NotRunning => ("stopped", None, None),
+        LaunchAgentState::NotRunning { .. } => ("stopped", None, None),
         LaunchAgentState::Missing => ("missing", None, None),
     };
     Ok(serde_json::to_string(&StatusOutput {
@@ -638,7 +702,7 @@ fn status_json(state: LaunchAgentState, uptime_seconds: Option<u64>) -> Result<S
     })?)
 }
 
-fn status_line(state: LaunchAgentState, elapsed: Option<&str>, color: bool) -> String {
+fn status_line(state: &LaunchAgentState, elapsed: Option<&str>, color: bool) -> String {
     match state {
         LaunchAgentState::Running { .. } => {
             let running = if color {
@@ -651,7 +715,7 @@ fn status_line(state: LaunchAgentState, elapsed: Option<&str>, color: bool) -> S
                 |elapsed| format!("{running} for {elapsed}"),
             )
         }
-        LaunchAgentState::NotRunning => "stopped — check ~/Library/Logs/kiwi.log".into(),
+        LaunchAgentState::NotRunning { .. } => "stopped — check ~/Library/Logs/kiwi.log".into(),
         LaunchAgentState::Missing => "not installed — run `kiwi install`".into(),
     }
 }
@@ -1014,11 +1078,57 @@ mod tests {
     fn an_unloaded_service_is_stopped_when_its_plist_remains() {
         assert_eq!(
             super::unloaded_launch_agent_state(true),
-            super::LaunchAgentState::NotRunning
+            super::LaunchAgentState::NotRunning { program: None }
         );
         assert_eq!(
             super::unloaded_launch_agent_state(false),
             super::LaunchAgentState::Missing
+        );
+    }
+
+    #[test]
+    fn doctor_uses_the_agent_program_for_the_latest_accessibility_failure() {
+        let program = Path::new("/Applications/Kiwi Tools/kiwi");
+        let state = super::launch_agent_state(&format!(
+            "state = spawn scheduled\nprogram = {}\nlast exit code = 1",
+            program.display()
+        ));
+        let super::LaunchAgentState::NotRunning { program: actual } = state else {
+            panic!("expected a stopped agent");
+        };
+        assert_eq!(actual.as_deref(), Some(program));
+
+        let log = std::env::temp_dir().join(format!("kiwi-doctor-test-{}.log", std::process::id()));
+        // Keep old output outside the portion of the log read by doctor.
+        let old_output = "old daemon output\n".repeat(600);
+        let denial = "Error: Accessibility permission is required; add kiwi in System Settings > Privacy & Security > Accessibility";
+        std::fs::write(&log, format!("{old_output}{denial}\n\n")).unwrap();
+
+        let repair = super::stopped_agent_guidance(actual.as_deref(), &log, "[next]");
+        let unloaded = super::stopped_agent_guidance(None, &log, "[next]");
+        std::fs::write(&log, format!("{denial}\nError: another startup failure\n")).unwrap();
+        let unrelated = super::stopped_agent_guidance(actual.as_deref(), &log, "[next]");
+        std::fs::remove_file(&log).unwrap();
+        let missing_log = super::stopped_agent_guidance(actual.as_deref(), &log, "[next]");
+
+        assert!(repair.contains("denied Accessibility access"));
+        assert!(repair.contains("`kiwi permissions`"));
+        assert!(repair.contains(program.to_str().unwrap()));
+        assert!(repair.contains("`kiwi restart`"));
+        assert!(repair.contains("`kiwi doctor`"));
+        for generic in [unloaded, unrelated, missing_log] {
+            assert!(generic.contains("`kiwi start`"));
+            assert!(generic.contains(log.to_str().unwrap()));
+            assert!(!generic.contains("denied Accessibility access"));
+        }
+    }
+
+    #[test]
+    fn doctor_colors_only_the_status_label() {
+        assert_eq!(super::doctor_label("[fail]", 31, false), "[fail]");
+        assert_eq!(
+            super::doctor_label("[fail]", 31, true),
+            "\u{1b}[1;31m[fail]\u{1b}[0m"
         );
     }
 
@@ -1061,11 +1171,11 @@ mod tests {
 
         assert_eq!(state, super::LaunchAgentState::Running { pid: Some(85265) });
         assert_eq!(
-            super::status_line(state, Some("5m 57s"), false),
+            super::status_line(&state, Some("5m 57s"), false),
             "running for 5m 57s"
         );
         assert_eq!(
-            super::status_line(state, Some("5m 57s"), true),
+            super::status_line(&state, Some("5m 57s"), true),
             "\u{1b}[32mrunning\u{1b}[0m for 5m 57s"
         );
     }
@@ -1075,7 +1185,7 @@ mod tests {
         let state = super::launch_agent_state("state = spawn scheduled\nlast exit code = 1");
 
         assert_eq!(
-            super::status_line(state, None, false),
+            super::status_line(&state, None, false),
             "stopped — check ~/Library/Logs/kiwi.log"
         );
     }
@@ -1083,7 +1193,7 @@ mod tests {
     #[test]
     fn summarizes_a_missing_installation() {
         assert_eq!(
-            super::status_line(super::LaunchAgentState::Missing, None, false),
+            super::status_line(&super::LaunchAgentState::Missing, None, false),
             "not installed — run `kiwi install`"
         );
     }
@@ -1102,7 +1212,8 @@ mod tests {
             )
         );
         assert_eq!(
-            super::status_json(super::LaunchAgentState::NotRunning, None).unwrap(),
+            super::status_json(super::LaunchAgentState::NotRunning { program: None }, None)
+                .unwrap(),
             concat!(
                 "{\"schema_version\":1,\"state\":\"stopped\",\"pid\":null,",
                 "\"uptime_seconds\":null,\"label\":\"io.github.cesarferreira.kiwi\"}"

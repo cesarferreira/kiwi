@@ -42,6 +42,7 @@ use super::{
 };
 
 const CAPS_TO_F18_MAPPING: &str = r#"{"UserKeyMapping":[{"HIDKeyboardModifierMappingSrc":0x700000039,"HIDKeyboardModifierMappingDst":0x70000006D}]}"#;
+pub const ACCESSIBILITY_REQUIRED: &str = "Accessibility permission is required; add kiwi in System Settings > Privacy & Security > Accessibility";
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -60,9 +61,7 @@ pub fn accessibility_is_trusted() -> bool {
 
 pub fn run_event_tap(config_path: &Path, config: CompiledConfig) -> Result<()> {
     if !accessibility_is_trusted() {
-        bail!(
-            "Accessibility permission is required; add kiwi in System Settings > Privacy & Security > Accessibility"
-        );
+        bail!("{ACCESSIBILITY_REQUIRED}");
     }
 
     let config_receiver = watch_config(config_path)?;
